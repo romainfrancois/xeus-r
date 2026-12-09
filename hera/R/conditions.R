@@ -73,6 +73,7 @@ conditions_handle_error <- function(cnd) {
   }
 
   conditions_observe(cnd)
+  conditions_observe_frames(frame)
 
   # signalCondition() runs calling handlers and returns: R's default
   # error handling does not follow, so there is nothing to suppress.
@@ -231,6 +232,7 @@ conditions_reset <- function() {
 
   if (!is.null(cell)) {
     cell$condition <- NULL
+    cell$traceback_trim <- NULL
     cell$previous_traceback <- conditions_traceback()
   }
 
@@ -281,10 +283,148 @@ conditions_format_message <- function(cnd) {
     return("Interrupted")
   }
 
-  paste(message, collapse = "\n")
+  # Colours and styles from cli: the error message is plain text.
+  cli::ansi_strip(paste(message, collapse = "\n"))
 }
 
-conditions_format_traceback <- function(trace, max_frames = 100L) {
+# Records, while the stack of an error is live, which of its frames
+# the error's traceback can leave out (#242). R's traceback holds calls
+# only; the functions, and so their packages, are only known here.
+#
+# Frames are counted from the outermost, which is how the frames seen
+# here line up with the traceback R records for the error.
+conditions_observe_frames <- function(frame) {
+  cell <- the$cell
+
+  if (is.null(cell) || frame < 2L) {
+    return(invisible(NULL))
+  }
+
+  frames <- seq_len(frame - 1L)
+  packages <- vapply(
+    frames,
+    function(i) conditions_frame_package(sys.function(i)),
+    character(1L)
+  )
+
+  cell$traceback_trim <- list(
+    drop_outer = conditions_rendering_frames(
+      sys.function(1L),
+      packages
+    ),
+    keep_through = if (conditions_signalled_by_rlang_abort(frame)) {
+      conditions_rlang_entry(packages, frame - 2L)
+    }
+  )
+
+  invisible(NULL)
+}
+
+conditions_frame_package <- function(fn) {
+  env <- environment(fn)
+
+  if (is.null(env)) {
+    # Primitives.
+    return("base")
+  }
+
+  top <- topenv(env)
+
+  if (isNamespace(top)) {
+    return(unname(getNamespaceName(top)))
+  }
+
+  if (identical(top, baseenv())) {
+    return("base")
+  }
+
+  ""
+}
+
+# The kernel renders the value of a cell by calling render_value() at
+# top level. An error raised by user code it reaches (a print or repr
+# method) has the kernel's rendering frames outermost: hera's, repr's,
+# IRdisplay's, and base and utils helpers (lapply(), capture.output(),
+# print()) down to the first frame of user code.
+conditions_rendering_frames <- function(outermost, packages) {
+  if (!identical(outermost, render_value)) {
+    return(0L)
+  }
+
+  rendering <- c("hera", "repr", "IRdisplay", "base", "utils")
+  user <- which(!packages %in% rendering)
+
+  if (length(user) == 0L) {
+    return(0L)
+  }
+
+  user[[1L]] - 1L
+}
+
+# rlang's abort() signals the error from signal_abort(), then stops
+# with a fallback condition: frames inside the outermost rlang or cli
+# frame that raised it (abort(), cli_abort()) are rlang's machinery.
+# `signaller` is the frame of signal_abort().
+conditions_rlang_entry <- function(packages, signaller) {
+  entry <- signaller
+
+  while (entry > 1L && packages[[entry - 1L]] %in% c("rlang", "cli")) {
+    entry <- entry - 1L
+  }
+
+  entry
+}
+
+# Formats the traceback of the cell's error, leaving out the frames
+# recorded by conditions_observe_frames(). Frames keep the numbers
+# traceback() gives them, so the reply is a contiguous part of what
+# traceback() prints. The traceback is never emptied.
+conditions_format_cell_traceback <- function(trace) {
+  trim <- the$cell$traceback_trim
+
+  if (is.null(trim)) {
+    return(conditions_format_traceback(trace))
+  }
+
+  kept <- conditions_trim_traceback(
+    length(trace),
+    drop_outer = trim$drop_outer,
+    keep_through = trim$keep_through
+  )
+
+  conditions_format_traceback(
+    trace[kept$index],
+    offset = kept$offset
+  )
+}
+
+# The frames of a traceback of `n` frames to keep, as positions in
+# `.Traceback` (which lists the innermost frame first), and the number
+# of outer frames left out, which offsets frame numbers.
+conditions_trim_traceback <- function(n, drop_outer = 0L, keep_through = NULL) {
+  all <- list(index = seq_len(n), offset = 0L)
+
+  if (n == 0L) {
+    return(all)
+  }
+
+  # Frame numbers counted from the outermost, as traceback() numbers
+  # them.
+  first <- drop_outer + 1L
+  last <- if (is.null(keep_through)) n else min(keep_through, n)
+
+  if (first > last) {
+    return(all)
+  }
+
+  # .Traceback holds frame `k` at position n - k + 1.
+  list(
+    index = rev(n - seq.int(first, last) + 1L),
+    offset = first - 1L
+  )
+}
+
+conditions_format_traceback <- function(trace, max_frames = 100L, offset = 0L) {
   stopifnot(
     is.numeric(max_frames),
     length(max_frames) == 1L,
@@ -300,7 +440,7 @@ conditions_format_traceback <- function(trace, max_frames = 100L) {
   }
 
   if (n <= max_frames) {
-    return(conditions_format_frames(trace))
+    return(conditions_format_frames(trace, offset = offset))
   }
 
   trace <- as.list(trace)
@@ -312,7 +452,7 @@ conditions_format_traceback <- function(trace, max_frames = 100L) {
   c(
     conditions_format_frames(
       head(trace, n_inner),
-      offset = n - n_inner
+      offset = n - n_inner + offset
     ),
     sprintf(
       ngettext(
@@ -323,7 +463,8 @@ conditions_format_traceback <- function(trace, max_frames = 100L) {
       n_omitted
     ),
     conditions_format_frames(
-      tail(trace, n_outer)
+      tail(trace, n_outer),
+      offset = offset
     )
   )
 }

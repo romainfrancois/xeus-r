@@ -168,7 +168,7 @@ namespace xeus_r::r
             {
                 error.traceback = safe_execute([&]() {
                     auto formatted = invoke_hera_fn(
-                        "conditions_format_traceback",
+                        "conditions_format_cell_traceback",
                         current
                     );
 

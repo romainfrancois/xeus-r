@@ -1955,6 +1955,10 @@ class KernelTests(BarrierFlushMixin, jupyter_kernel_test.KernelTests):
         self.assertIn("stop(", trace)
         self.assertIn("cell-", trace)
 
+        # The kernel's rendering frames are left out (#242).
+        for frame in ("mime_bundle", "repr_text", "capture.output"):
+            self.assertNotIn(frame, trace)
+
         self.execute_comm_helper(code="""
             rm(print.xeusr_render_error, xeusr_render_object)
         """)
@@ -1998,10 +2002,14 @@ class KernelTests(BarrierFlushMixin, jupyter_kernel_test.KernelTests):
             and msg["content"]["name"] == "stdout"
         )
 
-        self.assertEqual(
-            output.strip(),
-            "\n".join(content["traceback"]).strip(),
-        )
+        # The reply leaves out the kernel's rendering frames, which are
+        # outermost, and keeps traceback()'s numbers: it is the start
+        # of what traceback() prints (#242).
+        reply_trace = "\n".join(content["traceback"]).strip()
+
+        self.assertTrue(output.strip().startswith(reply_trace), output)
+        self.assertIn("mime_bundle", output)
+        self.assertNotIn("mime_bundle", reply_trace)
 
         self.execute_comm_helper(code="""
             rm(print.xeusr_custom_render, xeusr_custom_object)
@@ -3393,18 +3401,27 @@ class KernelTests(BarrierFlushMixin, jupyter_kernel_test.KernelTests):
                     messages,
                 )
 
-        # cli's evalue keeps cli's formatting: only the messages are
-        # checked here.
+        # cli's styles are left out of evalue (#242).
         self.flush_channels()
 
-        reply, messages = self.execute_helper(code='cli::cli_abort("cli error")')
+        reply, messages = self.execute_helper(
+            code='cli::cli_abort("cli {.emph error}")'
+        )
 
-        self.assertEqual(reply["content"]["status"], "error")
+        self.assert_error_reply(reply, messages, "rlang_error", "cli error")
         self.assertEqual(
             [m["msg_type"] for m in messages],
             ["error"],
             messages,
         )
+
+        # rlang's signalling frames are left out: the traceback ends at
+        # the call that raised the error (#242).
+        trace = "\n".join(reply["content"]["traceback"])
+
+        self.assertIn("cli::cli_abort(", trace)
+        self.assertNotIn("signal_abort", trace)
+        self.assertNotIn("stop(fallback)", trace)
 
         self.assert_show_error_messages("TRUE")
 
