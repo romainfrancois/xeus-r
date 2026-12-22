@@ -6,8 +6,10 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include <cpp11.hpp>
+#include <R_ext/Utils.h>
 
 #include "xr_internals.hpp"
 
@@ -59,6 +61,9 @@ namespace
         bool rendering_in_progress = false;
         bool restore_failure_reported = false;
 
+        // The context of the prompt that the last interrupt stopped.
+        void* interrupted_context = nullptr;
+
         native_console_state(
             xeus_r::session& session,
             std::thread* kernel_thread,
@@ -83,6 +88,7 @@ namespace
             cell_started = false;
             evaluation_in_progress = false;
             rendering_in_progress = false;
+            interrupted_context = nullptr;
         }
 
         void complete(
@@ -643,12 +649,40 @@ namespace
                 return return_input("c\n", buffer, length);
             }
 
-            return state.nested_read_console(
-                prompt,
-                buffer,
-                length,
-                add_to_history
-            );
+            // Interrupted at its prompt, browser() shows it again, as R's
+            // console does. An interrupt from the frontend is meant to stop
+            // the cell: leave the browser.
+            if (std::exchange(state.interrupted_context, nullptr) == R_GlobalContext)
+            {
+                return return_input("Q\n", buffer, length);
+            }
+
+            for (;;)
+            {
+                const int read = state.nested_read_console(
+                    prompt,
+                    buffer,
+                    length,
+                    add_to_history
+                );
+
+                if (read != 0 || !r::console::interrupt_pending())
+                {
+                    return read;
+                }
+
+                // The user interrupted R while it waited for input. This
+                // jumps, unless a handler resumes, and then the prompt is
+                // shown again, or interrupts are suspended.
+                state.interrupted_context = R_GlobalContext;
+                R_CheckUserInterrupt();
+                state.interrupted_context = nullptr;
+
+                if (r::console::interrupt_pending())
+                {
+                    return 0;
+                }
+            }
         }
 
         for (;;)

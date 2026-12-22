@@ -217,10 +217,17 @@ int ReadConsole(
     }
 
     try {
-        std::string response =
+        auto reply =
             p_interpreter->read_console(
                 prompt == nullptr ? "" : prompt
             );
+
+        if (!reply) {
+            // Interrupted (native_read_console()).
+            return 0;
+        }
+
+        const std::string& response = *reply;
 
         std::size_t size = std::min(
             response.size(),
@@ -535,15 +542,28 @@ void interpreter::write_console(
     last_stream_batch = std::move(batch);
 }
 
-std::string interpreter::read_console(
+std::optional<std::string> interpreter::read_console(
     const std::string& prompt
 )
 {
-    return m_session.invoke_kernel([prompt]() {
-        return xeus::blocking_input_request(
-            prompt,
-            false
-        );
+    // As xeus::blocking_input_request(), which returns an empty string when
+    // the request is cancelled.
+    return m_session.invoke_kernel([this, prompt]() {
+        std::optional<std::string> reply;
+
+        register_input_handler([&reply](const std::string& value) {
+            reply = value;
+        });
+
+        try {
+            input_request(prompt, false);
+        } catch (...) {
+            register_input_handler(nullptr);
+            throw;
+        }
+
+        register_input_handler(nullptr);
+        return reply;
     });
 }
 

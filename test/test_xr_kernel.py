@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import jupyter_kernel_test
 from jupyter_kernel_test.msgspec_v5 import validate_message
@@ -4457,6 +4458,79 @@ class KernelTests(BarrierFlushMixin, jupyter_kernel_test.KernelTests):
 
         reply, _ = self.execute_helper(code="1 + 1")
         self.assertEqual(reply["content"]["status"], "ok", reply["content"])
+
+    def start_input(self, code):
+        """Runs code that asks for input, and waits for its prompt."""
+        self.flush_channels()
+        msg_id = self.kc.execute(code, allow_stdin=True)
+        return msg_id, self.kc.get_stdin_msg(timeout=10)
+
+    def input_reply_content(self, msg_id):
+        deadline = time.monotonic() + 10
+        while True:
+            reply = self.kc.get_shell_msg(
+                timeout=max(0.1, deadline - time.monotonic())
+            )
+            if reply["parent_header"].get("msg_id") == msg_id:
+                return reply["content"]
+
+    def test_input_interrupt(self):
+        # #217: an interrupt stops the wait for an answer.
+        for code in (
+            "readline('name? ')",
+            "menu(c('a', 'b'))",
+            "(function() { browser(); 1 })()",
+        ):
+            with self.subTest(code=code):
+                msg_id, _ = self.start_input(code)
+                self.km.interrupt_kernel()
+                content = self.input_reply_content(msg_id)
+
+                self.assertEqual(content["status"], "error", content)
+                self.assertEqual(content["ename"], "interrupt")
+                self.assert_text_result("6L * 7L", "[1] 42")
+
+    def test_input_interrupt_late_reply(self):
+        # The answer to an interrupted prompt isn't that of the next one.
+        msg_id, request = self.start_input("readline('first? ')")
+        self.km.interrupt_kernel()
+        self.input_reply_content(msg_id)
+        self.kc.input("late")
+
+        msg_id, _ = self.start_input("xeusr_input <- readline('second? ')")
+        self.kc.stdin_channel.send(self.kc.session.msg(
+            "input_reply", {"value": "later"}, parent=request["header"]
+        ))
+        self.kc.input("right")
+
+        self.assertEqual(self.input_reply_content(msg_id)["status"], "ok")
+        self.assert_text_result("xeusr_input", '[1] "right"')
+        self.execute_comm_helper(code="rm(xeusr_input)")
+
+    def test_input_interrupt_handlers(self):
+        # Handlers can catch the interrupt, or resume and ask again.
+        msg_id, _ = self.start_input("""
+            xeusr_input <- tryCatch(
+                readline("caught? "),
+                interrupt = function(cnd) "caught"
+            )
+        """)
+        self.km.interrupt_kernel()
+        self.assertEqual(self.input_reply_content(msg_id)["status"], "ok")
+        self.assert_text_result("xeusr_input", '[1] "caught"')
+
+        msg_id, _ = self.start_input("""
+            xeusr_input <- withCallingHandlers(
+                readline("resumed? "),
+                interrupt = function(cnd) invokeRestart("resume")
+            )
+        """)
+        self.km.interrupt_kernel()
+        self.kc.get_stdin_msg(timeout=10)
+        self.kc.input("again")
+        self.assertEqual(self.input_reply_content(msg_id)["status"], "ok")
+        self.assert_text_result("xeusr_input", '[1] "again"')
+        self.execute_comm_helper(code="rm(xeusr_input)")
 
     def test_input_without_stdin_readline(self):
         self.assert_input_unavailable('readline("> ")')

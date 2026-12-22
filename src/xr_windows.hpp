@@ -49,6 +49,10 @@ namespace xeus_r::windows
 
     void start_interrupt_watcher(interrupt_watcher::callback on_interrupt);
     void stop_interrupt_watcher() noexcept;
+
+    // Whether an interrupt was posted to R's thread and not dispatched yet.
+    // Can be called from any thread.
+    bool interrupt_requested() noexcept;
 }
 
 #endif

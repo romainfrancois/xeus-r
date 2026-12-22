@@ -33,6 +33,12 @@ namespace xeus_r::r::console
 
     // Makes `reader` the current reader and returns the previous one.
     read_function set_reader(read_function reader) noexcept;
+
+    // Whether the user interrupted R, and R has not handled it yet.
+    //
+    // Can be called from any thread: the kernel thread waits for the
+    // reply to an input request, while the R thread waits for it.
+    bool interrupt_pending() noexcept;
 }
 
 #endif

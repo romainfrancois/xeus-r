@@ -10,6 +10,7 @@
 #ifndef XEUS_R_INTERPRETER_HPP
 #define XEUS_R_INTERPRETER_HPP
 
+#include <optional>
 #include <string>
 #include <memory>
 #include <sstream>
@@ -43,7 +44,7 @@ namespace xeus_r
         std::stringstream capture_stream;
 
         void write_console(std::string output, int otype);
-        std::string read_console(const std::string& prompt);
+        std::optional<std::string> read_console(const std::string& prompt);
 
         session& get_session() noexcept
         {

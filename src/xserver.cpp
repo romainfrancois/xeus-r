@@ -11,6 +11,8 @@
 
 #include "xeus-r/xserver.hpp"
 
+#include "xr_console.hpp"
+
 namespace xeus_r
 {
     server::server(
@@ -22,6 +24,7 @@ namespace xeus_r
         : xeus::xserver_zmq(context, config, eh)
         , m_session(session)
     {
+        set_stdin_cancellation(r::console::interrupt_pending);
     }
 
     void server::start_impl(xeus::xpub_message msg)

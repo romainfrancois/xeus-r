@@ -10,6 +10,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <atomic>
 #include <windows.h>
 
 #include <cerrno>
@@ -57,6 +58,18 @@ namespace xeus_r::windows
         std::unique_ptr<interrupt_watcher> watcher;
         SRWLOCK console_interrupt_lock = SRWLOCK_INIT;
         HWND console_interrupt_window = nullptr;
+        std::atomic<bool> interrupt_posted{false};
+
+        BOOL post_interrupt(HWND window) noexcept
+        {
+            interrupt_posted = true;
+            const BOOL posted = PostMessageA(window, interrupt_message, 0, 0);
+            if (!posted)
+            {
+                interrupt_posted = false;
+            }
+            return posted;
+        }
 
         BOOL WINAPI console_control_handler(DWORD event) noexcept
         {
@@ -67,7 +80,7 @@ namespace xeus_r::windows
 
             AcquireSRWLockShared(&console_interrupt_lock);
             const BOOL posted = console_interrupt_window != nullptr &&
-                PostMessageA(console_interrupt_window, interrupt_message, 0, 0);
+                post_interrupt(console_interrupt_window);
             ReleaseSRWLockShared(&console_interrupt_lock);
             return posted;
         }
@@ -105,6 +118,7 @@ namespace xeus_r::windows
                 auto* on_interrupt = reinterpret_cast<interrupt_watcher::callback*>(
                     GetWindowLongPtrA(window, GWLP_USERDATA)
                 );
+                interrupt_posted = false;
                 (*on_interrupt)();
                 return 0;
             }
@@ -258,7 +272,7 @@ namespace xeus_r::windows
 
             // Jupyter creates an auto-reset event: the wait has
             // already reset it.
-            PostMessageA(static_cast<HWND>(m_window), interrupt_message, 0, 0);
+            post_interrupt(static_cast<HWND>(m_window));
         }
     }
 
@@ -270,6 +284,11 @@ namespace xeus_r::windows
     void stop_interrupt_watcher() noexcept
     {
         watcher.reset();
+    }
+
+    bool interrupt_requested() noexcept
+    {
+        return interrupt_posted;
     }
 }
 
